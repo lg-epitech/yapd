@@ -30,6 +30,13 @@ const longest = 510
 /** The rate Kokoro renders at. */
 const rate = 24000
 
+/**
+ * How fast the voice speaks, where 1 is Kokoro's own pace, which felt a little
+ * slow. Kokoro rounds each sound to whole frames, so 1.2 only speaks about 11%
+ * faster.
+ */
+const pace = 1.2
+
 /** On the GPU when there is one, unless the daemon says otherwise. fp32, since the fp16 model only makes noise on the GPU. */
 const load = Hub.load(repo, async () => {
   const [file, styles, tokenizer] = await Promise.all([
@@ -82,7 +89,7 @@ const program = Effect.gen(function* () {
     const { waveform } = await model({
       input_ids: new ort.Tensor("int64", ids, dims),
       style: new ort.Tensor("float32", styles.slice(offset, offset + styleSize), [1, styleSize]),
-      speed: new ort.Tensor("float32", new Float32Array([1]), [1]),
+      speed: new ort.Tensor("float32", new Float32Array([pace]), [1]),
     })
     return waveform!.data as Float32Array
   }
