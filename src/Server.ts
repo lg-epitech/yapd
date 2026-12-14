@@ -258,7 +258,7 @@ export interface Api {
     readonly page: string
     readonly read: Effect.Effect<unknown>
     readonly events: Stream.Stream<unknown>
-    readonly commit: (input: { readonly text: string; readonly turnId: string }) => Effect.Effect<unknown, unknown>
+    readonly commit: (input: { readonly text: string; readonly turnId: string; readonly userTimeZone?: string; readonly utcOffsetMinutes?: number }) => Effect.Effect<unknown, unknown>
     readonly stop: Effect.Effect<void, unknown>
   }
   readonly handle: Handle
@@ -462,11 +462,14 @@ export const serve = (port: number, api: Api, token: Option.Option<Redacted.Reda
           }
           if (route === "POST /conversation/turns") {
             const body = yield* Effect.tryPromise(() => request.json()).pipe(Effect.option)
-            const value = Option.getOrUndefined(body) as { text?: unknown; turnId?: unknown } | null | undefined
+            const value = Option.getOrUndefined(body) as { text?: unknown; turnId?: unknown; userTimeZone?: unknown; utcOffsetMinutes?: unknown } | null | undefined
             if (value === null || typeof value !== "object" || typeof value.text !== "string" || value.text.trim() === "" || value.text.length > 100_000 || typeof value.turnId !== "string" || !/^[\w-]{1,128}$/.test(value.turnId)) {
               return new Response("Send non-empty text and a stable turnId.", { status: 400 })
             }
-            return yield* api.conversation.commit({ text: value.text, turnId: value.turnId }).pipe(
+            return yield* api.conversation.commit({ text: value.text, turnId: value.turnId,
+              ...(typeof value.userTimeZone === "string" && value.userTimeZone.length <= 100 ? { userTimeZone: value.userTimeZone } : {}),
+              ...(typeof value.utcOffsetMinutes === "number" && Math.abs(value.utcOffsetMinutes) <= 840 ? { utcOffsetMinutes: value.utcOffsetMinutes } : {}),
+            }).pipe(
               Effect.map((receipt) => Response.json(receipt, { status: 202 })), Effect.catchAll(failed("take this conversation turn")),
             )
           }

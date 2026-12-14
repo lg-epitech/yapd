@@ -717,7 +717,7 @@ describe("V2 Runtime", () => {
       const next = await work.runtime.text({ text: "Send a follow-up", deviceId: "mac" })
       await work.runtime.idle(); await work.runtime.drained(next.responseId)
       expect(writes).toBe(1)
-      expect(catalogs).toEqual([["inspect", "send"], ["inspect", "send"]])
+      expect(catalogs).toEqual([["inspect"], ["inspect", "send"]])
       expect(work.playback.map(({ deviceId }) => deviceId)).toEqual(["phone", "mac"])
     } finally { await work.close() }
   })
@@ -759,4 +759,29 @@ describe("V2 Runtime", () => {
       expect(work.store.getPlayback("runtime", turn.responseId)?.state).toBe("interrupted")
     } finally { fail.resolve(); await work.close() }
   })
+})
+
+test("stalled silent frames release the capture and log abandonment", async () => {
+  const store = new Store()
+  const session = new Session({ conversationId: "test", model: { stream: async function* () {} }, tools: [], store })
+  const runtime = new Runtime({ session, stallMs: 10, recognize: () => ({ push() {}, abort() {}, finish: async () => recognition("") }), speech: { synthesize: async function* () {} } })
+  runtime.start({ captureId: "stuck" })
+  runtime.push({ captureId: "stuck", frame: new Float32Array(512) })
+  await until(() => session.available)
+  expect(store.events("test").map(e => e.type)).toContain("onset_abandoned")
+  await runtime.close()
+  store.close()
+})
+
+test("speech expands identifiers across deltas while transcript keeps the symbols", async () => {
+  const f = fixture({ stream: async function* () {
+    yield { type: "text_delta", delta: "gRPC M" }
+    yield { type: "text_delta", delta: "R !1234 and PR #56." }
+  } })
+  const receipt = await f.runtime.text({ text: "Status?" })
+  await f.runtime.idle()
+  await f.runtime.drained(receipt.responseId)
+  expect(f.phrases.join("")).toBe("gRPC merge request number 1234 and pull request number 56.")
+  expect(f.events.find(e => e.type === "response_done")).toMatchObject({ text: "gRPC MR !1234 and PR #56." })
+  await f.close()
 })

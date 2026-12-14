@@ -5,6 +5,7 @@ import { json, type Store } from "./Store.ts"
 export interface AgentOptions {
   readonly conversationId: string
   readonly turn: UserTurn
+  readonly eventWake?: boolean
   readonly model: Model
   readonly tools: ReadonlyArray<Tool>
   readonly store: Store
@@ -21,7 +22,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 /** Execute complete calls, persist their real outcomes, and continue the same agent. */
 export const runAgent = async (options: AgentOptions): Promise<void> => {
   const { store, tools, turn, conversationId, signal } = options
-  const definitions = tools.map(({ name, description, parameters, mode }) => ({ name, description, parameters, mode }))
+  const definitions = tools.filter((tool) => !options.eventWake || tool.mode === "read").map(({ name, description, parameters, mode }) => ({ name, description, parameters, mode }))
   const names = new Map(tools.map((tool) => [tool.name, tool]))
   let count = 0
   for (;;) {
@@ -70,7 +71,7 @@ export const runAgent = async (options: AgentOptions): Promise<void> => {
           // Once a write adapter has been entered, even cancellation can race
           // dispatch. Only the adapter's returned receipt can prove it did not go.
           const unknown = began && mode !== "read"
-          result = { ok: false, status: unknown ? "unknown" : "rejected", message: message(error) }
+          result = { ok: false, status: unknown ? "unknown" : "rejected", message: message(error), ...(!unknown && error instanceof SupersededError ? { superseded: true } : {}) }
           store.settle(invocationId, unknown ? "unknown" : "rejected", result)
         }
       }

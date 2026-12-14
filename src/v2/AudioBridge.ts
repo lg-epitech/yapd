@@ -175,7 +175,7 @@ export const createVoiceSynthesizer = (voice: Voice.Voice["Type"], options: Voic
       const first = await read(firstPath, signal)
       for (let at = 0; at < first.pcm16.length; at += chunkSamples * 2) {
         checkSignal(signal)
-        yield { pcm16: first.pcm16.slice(at, at + chunkSamples * 2), rate: first.rate }
+        yield { pcm16: first.pcm16.slice(at, at + chunkSamples * 2), rate: first.rate, ...(firstPath === path ? { phraseSamples: first.pcm16.length / 2 } : {}) }
       }
       await Effect.runPromise(render.whole, { signal })
       checkSignal(signal)
@@ -185,7 +185,7 @@ export const createVoiceSynthesizer = (voice: Voice.Voice["Type"], options: Voic
         if (whole.data.length < first.data.length || first.data.some((byte, index) => whole.data[index] !== byte)) throw new Error("Synthesis whole audio did not preserve its first prefix exactly.")
         for (let at = first.pcm16.length; at < whole.pcm16.length; at += chunkSamples * 2) {
           checkSignal(signal)
-          yield { pcm16: whole.pcm16.slice(at, at + chunkSamples * 2), rate: whole.rate }
+          yield { pcm16: whole.pcm16.slice(at, at + chunkSamples * 2), rate: whole.rate, phraseSamples: whole.pcm16.length / 2 }
         }
       }
     } finally {

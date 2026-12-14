@@ -1152,6 +1152,7 @@ export class Devices extends Context.Tag("yapd/Devices")<
   Devices,
   {
     /** Takes in clients on `/audio`. None while yapd plays with afplay, which no client can join. */
+    readonly clockFor?: (id: string) => { userTimeZone: string; utcOffsetMinutes: number } | undefined
     readonly sockets: Option.Option<Sockets>
     /** Opens an address on the device in use, when it can, and says whether it did. */
     readonly open: (url: string) => Effect.Effect<boolean>
@@ -1162,6 +1163,8 @@ export class Devices extends Context.Tag("yapd/Devices")<
 const Hello = Schema.parseJson(
   Schema.Struct({
     type: Schema.Literal("hello"),
+    userTimeZone: Schema.optional(Schema.String),
+    utcOffsetMinutes: Schema.optional(Schema.Number),
     client: Schema.Struct({
       /** The same every time it connects, so it's known again. */
       id: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(100)),
@@ -1355,12 +1358,18 @@ export const router = <E = never, R = never>(local?: (owner: Owner, cues: Cues, 
     }
 
     /** Each client's socket, with its device once it has said hello, and what closes along with it. */
+    const clocks = new Map<string, { userTimeZone: string; utcOffsetMinutes: number }>()
+    const rememberClock = (id: string, value: { userTimeZone?: unknown; utcOffsetMinutes?: unknown }) => {
+      if (typeof value.userTimeZone === "string" && value.userTimeZone.length <= 100 && typeof value.utcOffsetMinutes === "number" && Math.abs(value.utcOffsetMinutes) <= 840)
+        clocks.set(id, { userTimeZone: value.userTimeZone, utcOffsetMinutes: value.utcOffsetMinutes })
+    }
     const clients = new Map<ClientSocket, { readonly link: Link; device?: Device; speaker?: Speaker; scope?: Scope.CloseableScope }>()
     /** Lets a client go, ending what it played and heard, and anything its device started. */
     const leave = (socket: ClientSocket) => {
       const client = clients.get(socket)
       if (client === undefined) return
       clients.delete(socket)
+      if (client.speaker) clocks.delete(client.speaker.id)
       client.device?.detach(client.link)
       const at = joined.findIndex(({ speaker }) => speaker === client.speaker)
       if (at >= 0) joined.splice(at, 1)
@@ -1414,10 +1423,18 @@ export const router = <E = never, R = never>(local?: (owner: Owner, cues: Cues, 
           if (frame !== undefined) client.device?.frame(frame)
           return
         }
-        if (client.device !== undefined) return client.device.event(data)
+        if (client.device !== undefined) {
+          if (client.speaker && data.length < 1024 && data.includes("userTimeZone")) {
+            try { rememberClock(client.speaker.id, JSON.parse(data)) } catch { /* malformed device message */ }
+          }
+          return client.device.event(data)
+        }
         // Nothing counts until it says who it is.
         const hello = decodeHello(data)
-        if (Option.isSome(hello)) enlist(socket, client, hello.value.client).event(data)
+        if (Option.isSome(hello)) {
+          enlist(socket, client, hello.value.client).event(data)
+          rememberClock(hello.value.client.id, hello.value)
+        }
       },
       close: (socket) => {
         const name = clients.get(socket)?.speaker?.name
@@ -1436,6 +1453,7 @@ export const router = <E = never, R = never>(local?: (owner: Owner, cues: Cues, 
 
     const devices: Devices["Type"] = {
       sockets: Option.some(sockets),
+      clockFor: (id) => clocks.get(id),
       open: (url) =>
         Effect.suspend(() => {
           const open = inUse()?.open

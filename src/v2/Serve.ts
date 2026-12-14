@@ -36,6 +36,8 @@ import { createNotificationTools } from "./NotificationTools.ts"
 import { organizationNotification, threadNotification, threadStopNotification } from "./NotificationFacts.ts"
 import { html as page } from "./Page.ts"
 import { Runtime, type RuntimeEvent } from "./Runtime.ts"
+import { Work } from "./Work.ts"
+import { evaluate, inspect } from "./Outcome.ts"
 import { Session } from "./Session.ts"
 import { createHttpRecognizer } from "./Speech.ts"
 import { createStreamingRecognizer } from "./StreamingRecognizer.ts"
@@ -97,12 +99,24 @@ const running = Effect.gen(function* () {
   // This is silent startup work, never an acknowledgment played to the user.
   yield* (yield* Warmth).warm(["Ready."])
   const conversationStore = yield* Effect.acquireRelease(Effect.sync(() => new ConversationStore(join(Home.home, "v2.sqlite"))), (store) => Effect.sync(() => store.close()))
-  const catalog = [...tools, createHistoryTool(conversationStore, "main"), ...createNotificationTools(conversationStore, "main"), createStopListeningTool(async () => {
+  let speaker: string | undefined
+  const work: Work = new Work({
+    store: conversationStore, conversationId: "main", tools,
+    catalogs: () => Promise.all(everywhere.map(async ({ name, launcher }) => ({
+      machine: name, projects: await Effect.runPromise(launcher.catalog.pipe(Effect.map(c => c.projects), Effect.orElseSucceed(() => []))),
+    }))),
+    inspect: inspect(threads, (on) => on === machine ? live.view : others.find(o => o.machine === on)?.live.view ?? Effect.succeedNone,
+      ref => Effect.map(mutes.muted([Mutes.key.thread(ref)]), Option.isSome)),
+    evaluate: evaluate(configured),
+    ready: () => enabled() && runtime.isEnabled && session.available,
+    announce: (id, speech) => runtime.announce(id, speech, speaker),
+  })
+  const catalog = [...work.catalog(), createHistoryTool(conversationStore, "main"), ...createNotificationTools(conversationStore, "main"), createStopListeningTool(async () => {
     if (voiceTurns === undefined) throw new Error("Voice input is not ready.")
     await Effect.runPromise(voiceTurns.suspend)
   })]
   yield* Effect.tryPromise(() => model.prepare(catalog))
-  const session = new Session({ conversationId: "main", model, tools: catalog, store: conversationStore })
+  const session = new Session({ conversationId: "main", model, tools: catalog, store: conversationStore, work })
   const asrUrl = process.env.YAPD_V2_ASR_URL?.trim() || "http://127.0.0.1:8792/v1/transcribe"
   if (!["http:", "https:"].includes(new URL(asrUrl).protocol)) throw new Error("YAPD_V2_ASR_URL must be an HTTP endpoint for your self-hosted ASR.")
   const language = yield* Config.language
@@ -115,6 +129,11 @@ const running = Effect.gen(function* () {
   let speechContext = ""
   const runtime = new Runtime({
     session,
+    clockFor: (id) => devices.clockFor?.(id),
+    onStall: (id) => {
+      if (capture?.id === id || starting?.id === id) Effect.runFork(releaseInput)
+      fail("Microphone timed out. Nothing was sent.")
+    },
     recognize: ({ onPartial, onError }) => streamingUrl === undefined
       ? createHttpRecognizer({ url: asrUrl, language, context: speechContext, onPartial, onError })
       : createStreamingRecognizer({ url: streamingUrl, language: /^(fr|french)/i.test(language) ? "fr" : /^(en|english)/i.test(language) ? "en" : "auto", onError }),
@@ -146,6 +165,12 @@ const running = Effect.gen(function* () {
     const selected = audio.listeningDevice === undefined ? Option.none() : Option.flatten(yield* Stream.runHead(audio.listeningDevice))
     return Option.getOrUndefined(selected)?.deviceId ?? lastDeviceId
   })
+  yield* Effect.addFinalizer(() => Effect.promise(() => work.close()))
+  const monitor = Effect.gen(function* () {
+    speaker = yield* outputDevice
+    yield* Effect.tryPromise(() => work.tick())
+  }).pipe(Effect.catchAll(error => Effect.logWarning("Work monitoring failed", error)))
+  yield* Effect.forkScoped(monitor.pipe(Effect.zipRight(Effect.sleep("3 seconds")), Effect.forever))
   const accept = (text: string, turnId?: string, expectedEpoch = runtime.inputEpoch) => Effect.gen(function* () {
     if (!enabled()) return Option.none<string>()
     const deviceId = yield* outputDevice
@@ -163,7 +188,7 @@ const running = Effect.gen(function* () {
       lastPreferences = text
     }
     const desk = yield* threads.desk(Option.none(), [], 50)
-    const current = JSON.stringify({ kind: "current_workspace", instruction: "Current thread identities and cached status. Read tools for detailed task facts; search/list tools if the intended thread is outside this bounded snapshot.",
+    const current = JSON.stringify({ kind: "current_workspace", machines: everywhere.map(m => m.name), instruction: "Current thread identities and cached status. Read tools for detailed task facts; search/list tools if the intended thread is outside this bounded snapshot.",
       threads: desk.threads.map(({ ref, called, project, state }) => ({ machine: ref.machine, threadId: ref.id, title: called, project, state })), unreachableMachines: desk.away })
     speechContext = desk.threads.map(({ called, project }) => `${called}, ${project}`).join("; ").slice(0, 2000)
     if (lastDesk !== current) {
@@ -241,6 +266,10 @@ const running = Effect.gen(function* () {
   yield* Effect.forkScoped(Stream.runForEach(threads.changes, ({ machine: on, change }) => Effect.gen(function* () {
     const thread = change.thread
     const eventId = `t3:${on}:${thread.id}:${change._tag}:${thread.updatedAt}:${thread.latestRunId ?? ""}`
+    if (work.tracks({ machine: on, id: thread.id })) {
+      runtime.external({ eventId, text: JSON.stringify({ kind: "work_event", machine: on, change: change._tag, threadId: thread.id }) })
+      return
+    }
     const eligible = ["Finished", "Asked"].includes(change._tag) && !Threads.subagent(thread) && Option.isNone(yield* mutes.muted([Mutes.key.thread({ machine: on, id: thread.id })]))
     const relevant = ["Finished", "Asked", "Started", "Answered", "Removed"].includes(change._tag)
     const now = yield* Clock.currentTimeMillis
@@ -266,7 +295,7 @@ const running = Effect.gen(function* () {
         const linked = typeof payload.session_id === "string" && typeof payload.cwd === "string"
           ? Option.flatten(yield* threads.link(on, payload.session_id, payload.cwd).pipe(Effect.timeoutOption("1 second"))) : Option.none()
         if (Option.isSome(linked)) {
-          if (linked.value._tag === "Thread") {
+          if (linked.value._tag === "Thread" && !work.tracks(linked.value.ref)) {
             const thread = yield* threads.find(linked.value.ref)
             if (Option.isSome(thread)) {
               notification = threadStopNotification(on, thread.value, Option.isNone(yield* mutes.muted([Mutes.key.thread(linked.value.ref)])), enabled() && runtime.isEnabled, yield* Clock.currentTimeMillis)
@@ -304,12 +333,12 @@ const running = Effect.gen(function* () {
     audio: devices.sockets,
     conversation: {
       page, read: Effect.sync(snapshot), events,
-      commit: ({ text, turnId }) => Effect.gen(function* () {
+      commit: ({ text, turnId, ...clock }) => Effect.gen(function* () {
         if (!enabled()) return yield* Effect.fail(new Error("yapd is off."))
         const epoch = runtime.inputEpoch
         yield* updatePreferences
         const deviceId = yield* outputDevice
-        return yield* Effect.tryPromise(() => runtime.text({ text, turnId, expectedEpoch: epoch, ...(deviceId === undefined ? {} : { deviceId }) }))
+        return yield* Effect.tryPromise(() => runtime.text({ ...clock, text, turnId, expectedEpoch: epoch, ...(deviceId === undefined ? {} : { deviceId }) }))
       }),
       stop,
     },

@@ -97,7 +97,7 @@ final class Talk {
       DispatchQueue.main.async { self?.stirred() }
     }
     connection.hello = { [id] in
-      ["type": "hello", "permission": Speaker.permission, "client": ["id": id, "name": UIDevice.current.name, "hotkeys": false, "opens": true, "streaming": true, "captureBoundary": true, "handsFree": false]]
+      ["type": "hello", "userTimeZone": TimeZone.current.identifier, "utcOffsetMinutes": TimeZone.current.secondsFromGMT() / 60, "permission": Speaker.permission, "client": ["id": id, "name": UIDevice.current.name, "hotkeys": false, "opens": true, "streaming": true, "captureBoundary": true, "handsFree": false]]
     }
     connection.opened = { speaker.announce() }
     connection.heard = { [weak self] message in

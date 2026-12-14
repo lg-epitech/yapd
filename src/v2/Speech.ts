@@ -1,5 +1,5 @@
 import type { SessionEvent } from "./Types.ts"
-import { hasFormatting, spokenText } from "./SpokenText.ts"
+import { hasFormatting, pronounce, spokenText } from "./SpokenText.ts"
 
 export interface Transcript {
   /** A complete replacement of the previous prefix, never an append-only delta. */
@@ -174,7 +174,7 @@ export const createHttpRecognizer = (options: HttpRecognizerOptions): Recognizer
   }
 }
 
-export interface PCMFrame { readonly pcm16: Uint8Array; readonly rate: number }
+export interface PCMFrame { readonly pcm16: Uint8Array; readonly rate: number; readonly phraseSamples?: number }
 export interface PCMPosition { readonly samples: number; readonly rate: number; readonly certainty: "rendered" | "estimated" | "unknown" }
 export interface SpeechPlayback {
   readonly write: (pcm16: Uint8Array) => Promise<void>
@@ -224,7 +224,7 @@ interface Output {
   task?: Promise<void>
   sent: number
   position?: PCMPosition
-  marks: Array<{ samples: number; character: number }>
+  marks: Array<{ samples: number; character: number; start: number; from: number }>
   rate?: number
   readonly result: Promise<void>
   readonly resolve: () => void
@@ -257,7 +257,17 @@ export const createSpeechOutput = (options: SpeechOutputOptions): SpeechOutput =
   const receipt = (state: Output, position: PCMPosition, kind: PlaybackEvent["state"]) => {
     if (!Number.isSafeInteger(position.samples) || position.samples < 0 || position.rate !== state.rate || position.samples > state.sent || (state.position?.certainty === "rendered" && position.samples < state.position.samples)) throw new Error("The player returned an invalid playback position.")
     state.position = position
-    if (position.certainty === "rendered") for (const mark of state.marks) if (mark.samples <= position.samples) state.heard = Math.max(state.heard, mark.character)
+    if (position.certainty !== "unknown") {
+      const mark = state.marks.findLast(({ start }) => start < position.samples)
+      if (mark) {
+        // A prefix renderer may still be synthesizing the rest while write()
+        // waits for device capacity. Estimate conservatively until the WAV is complete.
+        const duration = Number.isFinite(mark.samples) ? mark.samples - mark.start
+          : Math.max(state.sent - mark.start + position.rate, (mark.character - mark.from) * position.rate / 13)
+        const fraction = Math.min(1, (position.samples - mark.start) / duration)
+        state.heard = Math.max(state.heard, mark.from + Math.max(mark.from === 0 ? 1 : 0, Math.floor(fraction * (mark.character - mark.from))))
+      }
+    }
     options.onPlayback({ type: "playback", responseId: state.id, playedMs: state.playedMs + position.samples / position.rate * 1000, state: kind,
       certainty: position.certainty === "rendered" && state.marks.some((mark) => mark.samples === position.samples) ? "exact" : "approximate",
       playedText: state.text.slice(0, state.heard),
@@ -318,7 +328,7 @@ export const createSpeechOutput = (options: SpeechOutputOptions): SpeechOutput =
     for (;;) {
       const end = phraseEnd(state.raw, state.projected, maxPhrase, state.done)
       if (end === state.projected) return
-      state.text += state.raw.slice(state.projected, end)
+      state.text += pronounce(state.raw.slice(state.projected, end))
       state.projected = end
     }
   }
@@ -334,6 +344,8 @@ export const createSpeechOutput = (options: SpeechOutputOptions): SpeechOutput =
         const phrase = state.text.slice(state.cursor, end)
         if (phrase.trim() === "") { state.cursor = end; continue }
         let produced = false
+        const mark = { start: state.sent, from: state.cursor, samples: Infinity, character: end }
+        state.marks.push(mark)
         for await (const frame of options.synthesize(phrase, signal)) {
           if (!valid(state, generation)) return
           if (!Number.isSafeInteger(frame.rate) || frame.rate <= 0 || frame.pcm16.length % 2 !== 0) throw new Error("Synthesis returned invalid PCM16 audio.")
@@ -349,6 +361,7 @@ export const createSpeechOutput = (options: SpeechOutputOptions): SpeechOutput =
             if (!valid(state, generation)) return
           }
           // Count before write: a player may acknowledge synchronously within it.
+          if (frame.phraseSamples !== undefined) mark.samples = mark.start + frame.phraseSamples
           state.sent += frame.pcm16.length / 2
           await state.playback.write(frame.pcm16)
           if (!valid(state, generation)) return
@@ -357,7 +370,7 @@ export const createSpeechOutput = (options: SpeechOutputOptions): SpeechOutput =
         if (!valid(state, generation)) return
         if (!produced) throw new Error("Synthesis returned no audio for a speech phrase.")
         state.cursor = end
-        state.marks.push({ samples: state.sent, character: end })
+        mark.samples = state.sent
         if (state.position !== undefined) receipt(state, state.position, "playing")
       }
       if (!valid(state, generation) || !state.done || state.cursor !== state.text.length) return

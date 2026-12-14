@@ -44,7 +44,7 @@ export interface ToolContext {
   readonly userText: string
   readonly source: InputSource
   /** Event wakes may read and speak, but cannot authorize mutations. */
-  readonly authorization?: "user" | "event"
+  readonly authorization?: "user" | "event" | "delegated_grant"
   readonly focus?: ThreadRef
   readonly signal: AbortSignal
   /** False after a newer committed turn supersedes this generation. */

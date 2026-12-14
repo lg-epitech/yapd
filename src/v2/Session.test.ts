@@ -190,15 +190,16 @@ describe("V2 Session", () => {
     let items: ReadonlyArray<ConversationItem> = []
     const fixture = make({ stream: async function* (request) { items = request.items; yield { type: "text_delta", delta: "We are discussing the French ASR thread." }; yield { type: "done" } } })
     try {
-      await fixture.session.commit({ text: "Let's discuss French ASR", source: "text" })
+      const reply = await fixture.session.commit({ text: "Let's discuss French ASR", source: "text" })
       await fixture.session.idle()
+      fixture.session.playback({ responseId: reply.responseId, playedMs: 1200, playedText: "We are discussing the French ASR", state: "playing", certainty: "approximate" })
       fixture.session.onset({ captureId: "native-press", device: "phone" })
       fixture.session.external({ eventId: "unrelated-notice", text: "The UI thread just finished." })
       await fixture.session.commit({ captureId: "native-press", text: "Tell it to continue", source: "voice", turnId: "spoken" })
       await fixture.session.idle()
       const onset = items.find((item) => item.type === "context" && item.eventId === "onset:spoken")
       const anchor = onset?.type === "context" ? JSON.parse(onset.text) : null
-      expect(anchor.anchor.messages.map((item: { text: string }) => item.text)).toContain("We are discussing the French ASR thread.")
+      expect(anchor.anchor.messages.map((item: { text: string }) => item.text)).toContain("We are discussing the French ASR")
       expect(JSON.stringify(anchor)).not.toContain("UI thread just finished")
     } finally { await fixture.session.close(); fixture.store.close() }
   })
@@ -218,7 +219,7 @@ describe("V2 Session", () => {
     expect(contexts).toEqual([{ machine: "rig", id: "original" }])
     fixture.session.playback({ responseId: first.responseId, playedMs: 400, state: "interrupted", certainty: "approximate", playedText: "First detail." })
     const speech = fixture.session.history().find((item) => item.type === "context" && item.eventId === `speech:${first.responseId}`)
-    expect(speech?.type === "context" ? JSON.parse(speech.text) : null).toMatchObject({ generatedText: "First detail. Second detail.", playedText: "First detail.", playback: "interrupted" })
+    expect(speech?.type === "context" ? JSON.parse(speech.text) : null).toMatchObject({ generatedText: "First detail. Second detail.", playedText: "First detail.", unheardTail: " Second detail.", playback: "interrupted" })
     expect(fixture.events.filter((event) => event.type === "external")).toHaveLength(1)
     await fixture.session.close()
     fixture.store.close()
@@ -387,7 +388,7 @@ describe("V2 Session", () => {
     await fixture.session.idle()
     expect(writes).toBe(1)
     expect(approvals).toBe(1)
-    expect(catalogs).toEqual([["read", "send", "approve"], ["read", "send", "approve"]])
+    expect(catalogs).toEqual([["read"], ["read", "send", "approve"]])
     await fixture.session.close()
     fixture.store.close()
   })
@@ -441,4 +442,25 @@ describe("V2 Session", () => {
     await fixture.session.close()
     fixture.store.close()
   })
+})
+
+test("the very next request sees a prepared superseded call even before rejection unwinds", async () => {
+  let next: unknown
+  const f = make({ stream: async function* ({items}) {
+    const user = lastUser(items)
+    if (user?.type === "message" && user.turnId === "first") {
+      f.session.onset({ captureId: "more" })
+      yield { type: "tool_call", name: "send_message", callId: "proposal", arguments: { text: "First requirement" } }
+    } else {
+      const current = items.at(-1)
+      if (current?.type === "context") next = JSON.parse(current.text)
+    }
+  } }, [tool("send_message", "write", async () => { throw new Error("unexpected send") })])
+  await f.session.commit({ text: "Yes", turnId: "first", source: "voice" })
+  await Bun.sleep(0)
+  await f.session.commit({ captureId: "more", text: "And the second requirement", source: "voice", userTimeZone: "America/Toronto", utcOffsetMinutes: -300 })
+  await f.session.idle()
+  expect(next).toMatchObject({ userTimeZone: "America/Toronto", utcOffsetMinutes: -300, localTime: expect.any(String),
+    dropped_superseded_actions: [{ name: "send_message", arguments: { text: "First requirement" } }] })
+  expect(f.store.database.query("select state from v2_invocations").get()).toEqual({ state: "rejected" })
 })

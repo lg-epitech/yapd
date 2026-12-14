@@ -204,7 +204,7 @@ describe("V2 local speech output", () => {
       expect(spoken).not.toMatch(/(?:^|\n)\s*- /)
       expect(spoken).toContain("Solana errors:")
       expect(spoken).toContain("RTG migrations:")
-      for (const fact of ["17–32k", "170", "DATA-3064", "!272", "still a draft"]) expect(spoken).toContain(fact)
+      for (const fact of ["17–32k", "170", "DATA-3064", "number 272", "still a draft"]) expect(spoken).toContain(fact)
       expect(events.at(-1)).toMatchObject({ state: "finished", playedText: spoken })
     } finally { await output.close() }
   })
@@ -328,7 +328,7 @@ describe("V2 local speech output", () => {
     await output.close()
   })
 
-  test("an in-phrase position reports only the certain completed prefix", async () => {
+  test("stopping during synthesis records a conservative approximate prefix", async () => {
     const release = deferred()
     const device = player({ stopSamples: 1 })
     const events: Array<PlaybackEvent> = []
@@ -338,7 +338,7 @@ describe("V2 local speech output", () => {
     output.accept(delta("A whole phrase.")); await until(() => device.opened[0]?.chunks.length === 1)
     output.accept({ type: "output_cancelled", responseId: "r", reason: "superseded" })
     await until(() => events.length > 0)
-    expect(events.at(-1)).toMatchObject({ state: "interrupted", certainty: "approximate", playedText: "", playedMs: 1 / 16 })
+    expect(events.at(-1)).toMatchObject({ state: "interrupted", certainty: "approximate", playedText: "A", playedMs: 1 / 16 })
     release.resolve(); await output.close()
   })
 
@@ -420,4 +420,30 @@ describe("V2 local speech output", () => {
     expect(errors).toHaveLength(1)
     await output.close()
   })
+})
+
+test("a blocked PCM write still records a proportional prefix after 1.5 seconds", async () => {
+  for (const known of [true, false]) {
+    const blocked = deferred(), release = deferred()
+    const events: PlaybackEvent[] = []
+    const text = "The French tests passed. The English tests are still running."
+    const output = createSpeechOutput({
+      synthesize: async function* () {
+        yield { rate: 16000, pcm16: new Uint8Array(128000), ...(known ? { phraseSamples: 96000 } : {}) }
+      },
+      player: { open: async () => ({
+        write: async () => { blocked.resolve(); await release.promise },
+        stop: async () => ({ samples: 24000, rate: 16000, certainty: "estimated" }),
+        end: async () => { throw new Error("Unexpected drain") },
+      }) },
+      onPlayback: e => events.push(e), onError: () => {},
+    })
+    output.accept(delta(text))
+    await blocked.promise
+    output.accept({ type: "output_cancelled", responseId: "r", reason: "superseded" })
+    await until(() => events.length > 0)
+    expect(events.at(-1)).toMatchObject({ state: "interrupted", certainty: "approximate", playedMs: 1500, playedText: known ? "The Fr" : "The Fre" })
+    release.resolve()
+    await output.close()
+  }
 })
