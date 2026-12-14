@@ -183,7 +183,7 @@ export const createT3Tools = (options: T3ToolOptions): ReadonlyArray<Tool> => {
           : body._tag === "Decide" && body.decision === act.decision)
       })
     }
-    return { ...receipt(outcome, row?.commandId ?? null), receiptPersisted: row?.state === "sent" }
+    return { ...receipt(outcome, row?.commandId ?? null), ...(act._tag === "Message" ? { messageId: row?.messageId ?? null } : {}), receiptPersisted: row?.state === "sent" }
   }
   /** Acceptance means T3 Code took the command; the live view shows it applied. A failed look leaves the receipt standing. */
   const shown = async (to: Threads.Ref, settling: boolean, context: ToolContext) => {
@@ -267,7 +267,7 @@ export const createT3Tools = (options: T3ToolOptions): ReadonlyArray<Tool> => {
         const started = await run(launcher.start(prepared.body as Launcher.Request))
         const noted = await run(ledger.settle(prepared.commandId, "sent", { how: "now" }))
         const metadataStored = await run(threads.keep({ machine, id: started.thread }, { prompt: args.prompt, dictated: context.userText, description: args.prompt })).then(() => true, () => false)
-        return { status: "accepted", machine, threadId: started.thread, commandId: prepared.commandId, receiptPersisted: noted === "noted", metadataStored, started }
+        return { status: "accepted", machine, threadId: started.thread, messageId: prepared.messageId, commandId: prepared.commandId, receiptPersisted: noted === "noted", metadataStored, started }
       } catch (error) {
         const sent = error !== null && typeof error === "object" && "sent" in error && error.sent === true
         const knownUnsent = error !== null && typeof error === "object" && "_tag" in error && error._tag === "LaunchError" && !sent

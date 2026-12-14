@@ -7,7 +7,7 @@ test("listing the subscription scenarios needs no Codex executable and performs 
   const output = JSON.parse(await new Response(process_.stdout).text()) as { type: string; scenarios: Array<{ id: string }> }
   expect(await process_.exited).toBe(0)
   expect(output.type).toBe("available")
-  expect(output.scenarios).toHaveLength(19)
+  expect(output.scenarios).toHaveLength(23)
 })
 
 test("evaluation matches V2's workspace identities without leaking task answers, and can exercise empty-context discovery", async () => {

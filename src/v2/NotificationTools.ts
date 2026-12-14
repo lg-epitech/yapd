@@ -11,7 +11,7 @@ const idParameters = { type: "object", properties: { ids: { type: "array", items
 /** Internal notification information; neither tool replays audio or coding actions. */
 export const createNotificationTools = (store: Store, conversationId: string): ReadonlyArray<Tool> => [{
   name: "pending_updates", mode: "read",
-  description: "Read retained notification facts when relevant to the current question or a catch-up request. These are not replies to restart. Check current thread state before reporting an old update, then call report_updates with the IDs you will include. Playback records describe only the recorded attempt.",
+  description: "Read retained notification facts when relevant to the current question or a catch-up request. These are not replies to restart. Check current thread state before reporting an old update, then select IDs with report_updates only for user-requested answers. Wake bookkeeping is automatic. Playback records describe only the recorded attempt.",
   parameters: { type: "object", properties: { query: { type: "string", maxLength: 200 }, offset: { type: "integer", minimum: 0 } }, additionalProperties: false },
   execute: async (args, context) => {
     context.assertCurrent()

@@ -206,7 +206,7 @@ const client = String.raw`
     const request = pending, connection = active, version = epoch;
     submitting = true; controls(); inform("");
     try {
-      const response = await fetch("/conversation/turns", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify({ text: request.text, turnId: request.turnId }), signal: connection.controller.signal });
+      const response = await fetch("/conversation/turns", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify({ text: request.text, turnId: request.turnId, userTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, utcOffsetMinutes: -new Date().getTimezoneOffset() }), signal: connection.controller.signal });
       if (version !== epoch || active !== connection) return;
       if (response.status !== 202) throw new Error("Message was not accepted (HTTP " + response.status + ").");
       const receipt = await response.json();

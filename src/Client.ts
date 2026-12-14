@@ -160,6 +160,7 @@ const bridge = (port: number, microphone: boolean) =>
       sent.clear()
     }
     const name = process.env.YAPD_NAME?.trim() || Origin.clientName()
+    const clock = () => ({ userTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, utcOffsetMinutes: -new Date().getTimezoneOffset() })
     const client = { id: `mac:${Origin.clientName()}`, name, hotkeys: true, opens: true, streaming: false, captureBoundary: false, handsFree: false }
 
     let helper: Socket<Helper.Decoder> | undefined
@@ -248,7 +249,7 @@ const bridge = (port: number, microphone: boolean) =>
       socket.binaryType = "arraybuffer"
       server = socket
       socket.onopen = () => {
-        if (hello !== undefined) socket.send(hello)
+        if (hello !== undefined) socket.send(JSON.stringify({ ...JSON.parse(hello), ...clock() }))
         runFork(Effect.logInfo("Speaking and listening here for yapd"))
       }
       socket.onmessage = (event) => heard(event.data as string | ArrayBuffer)
@@ -285,6 +286,7 @@ const bridge = (port: number, microphone: boolean) =>
           return
         }
       }
+      if (parsed.type === "pressed" || parsed.type === "capture-ready" || parsed.type === "listen-ready") forward(JSON.stringify({ type: "clock", ...clock() }))
       forward(text)
     }
 

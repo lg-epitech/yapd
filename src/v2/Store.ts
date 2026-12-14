@@ -240,6 +240,15 @@ export class Store {
     return found === null ? undefined : invocation(found)
   }
 
+  dropped(conversationId: string, revision: number) {
+    // A prepared call from the preceding revision has lost the gate, even
+    // before its rejected promise runs. A running write has no such guarantee.
+    return this.database.query<InvocationRow, [string, number]>(`select * from v2_invocations
+      where conversation_id=? and revision=? and mode != 'read' and
+      (state='prepared' or (state='rejected' and json_extract(result,'$.superseded')=1))`)
+      .all(conversationId, revision - 1).map(invocation).map(({ id, name, arguments: args }) => ({ id, name, arguments: args }))
+  }
+
   uncertain(conversationId: string, turnId: string, revision: number): Invocation | undefined {
     // Argument spelling is not an action identity: a model can add a default,
     // paraphrase a message, or choose another tool after losing a receipt.

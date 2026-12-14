@@ -3,6 +3,8 @@ import { createSpeechOutput, type Recognition, type Recognizer, type SpeechOutpu
 import type { ExternalInput, SessionEvent, ThreadRef } from "./Types.ts"
 
 export interface InputOrigin {
+  readonly userTimeZone?: string
+  readonly utcOffsetMinutes?: number
   readonly deviceId?: string
   readonly focus?: ThreadRef
 }
@@ -17,6 +19,9 @@ export type RuntimeEvent = SessionEvent
 
 export interface RuntimeOptions {
   readonly session: Session
+  readonly clockFor?: (deviceId: string) => InputOrigin | undefined
+  readonly stallMs?: number
+  readonly onStall?: (id: string) => void
   readonly recognize: (input: CaptureInput & {
     readonly onPartial: (transcript: Transcript) => void
     readonly onError: (error: Error) => void
@@ -33,10 +38,13 @@ interface Capture {
   readonly cancelled: Promise<void>
   readonly release: () => void
   status: "capturing" | "finishing" | "done" | "cancelled"
+  watchdog?: Timer
   final?: Promise<CommitReceipt | undefined>
 }
 
 const snapshot = (input: InputOrigin): InputOrigin => ({
+  ...(input.userTimeZone === undefined ? {} : { userTimeZone: input.userTimeZone }),
+  ...(input.utcOffsetMinutes === undefined ? {} : { utcOffsetMinutes: input.utcOffsetMinutes }),
   ...(input.deviceId === undefined ? {} : { deviceId: input.deviceId }),
   ...(input.focus === undefined ? {} : { focus: { ...input.focus } }),
 })
@@ -148,7 +156,7 @@ export class Runtime {
     const previous = this.captures.get(input.captureId)
     if (previous?.status === "capturing") return
     if (previous !== undefined) throw new Error("That capture has already ended.")
-    const pinned = { captureId: input.captureId, ...snapshot(input) }
+    const pinned = { captureId: input.captureId, ...snapshot({ ...(input.deviceId && this.options.clockFor?.(input.deviceId)), ...input }) }
     this.options.session.onset({ captureId: pinned.captureId, ...(pinned.deviceId === undefined ? {} : { device: pinned.deviceId }), ...(pinned.focus === undefined ? {} : { focus: pinned.focus }) })
     let capture: Capture | undefined
     try {
@@ -164,6 +172,7 @@ export class Runtime {
       const cancelled = new Promise<void>((resolve) => { release = resolve })
       capture = { input: pinned, sequence: ++this.sequence, turnId: crypto.randomUUID(), recognizer, cancelled, release, status: "capturing" }
       this.captures.set(input.captureId, capture)
+      this.arm(capture)
       // Retain completed IDs briefly so duplicate Send cannot replay a turn.
       if (this.captures.size > 128) for (const [id, old] of this.captures) {
         if (old.status === "done" || old.status === "cancelled") { this.captures.delete(id); break }
@@ -175,10 +184,22 @@ export class Runtime {
     }
   }
 
+  private arm(capture: Capture): void {
+    clearTimeout(capture.watchdog)
+    capture.watchdog = setTimeout(() => {
+      if (capture.status !== "capturing") return
+      const { captureId } = capture.input
+      this.cancel({ captureId, reason: "error" })
+      this.emit({ type: "runtime_error", captureId, message: "Microphone timed out. Nothing was sent." })
+      this.options.onStall?.(captureId)
+    }, this.options.stallMs ?? 10_000)
+  }
+
   push(input: { readonly captureId: string; readonly frame: Float32Array }): void {
     this.ensureOpen()
     const capture = this.captures.get(input.captureId)
     if (capture?.status !== "capturing") throw new Error("The capture is not accepting audio.")
+    if (input.frame.some((value) => Math.abs(value) > 0.003)) this.arm(capture)
     try { capture.recognizer.push(input.frame) } catch (error) {
       this.cancel({ ...input, reason: "error" })
       this.emit({ type: "runtime_error", captureId: input.captureId, message: message(error) })
@@ -192,6 +213,7 @@ export class Runtime {
     const capture = this.captures.get(input.captureId)
     if (capture === undefined || capture.status === "cancelled") return Promise.resolve(undefined)
     if (capture.final !== undefined) return capture.final
+    clearTimeout(capture.watchdog)
     capture.status = "finishing"
     capture.final = (async () => {
       try {
@@ -203,7 +225,7 @@ export class Runtime {
         }
         this.emit({ type: "recognition_final", captureId: input.captureId, ...(capture.input.deviceId === undefined ? {} : { deviceId: capture.input.deviceId }), recognition })
         if (this.captures.get(input.captureId)?.status === "cancelled" || this.closed || capture.sequence < this.committedSequence) return undefined
-        const receipt = await this.commit({ text: recognition.text, source: "voice", captureId: input.captureId, turnId: capture.turnId, ...snapshot(capture.input) }, capture.sequence)
+        const receipt = await this.commit({ text: recognition.text, source: "voice", captureId: input.captureId, turnId: capture.turnId, ...snapshot(capture.input), ...(capture.input.deviceId && this.options.clockFor?.(capture.input.deviceId)) }, capture.sequence)
         capture.status = "done"
         return receipt
       } catch (error) {
@@ -220,6 +242,7 @@ export class Runtime {
     this.ensureOpen()
     const capture = this.captures.get(input.captureId)
     if (capture === undefined || capture.status === "done" || capture.status === "cancelled") return
+    clearTimeout(capture.watchdog)
     capture.status = "cancelled"
     capture.release()
     try { capture.recognizer.abort() } catch (error) {
@@ -248,6 +271,12 @@ export class Runtime {
   external(input: ExternalInput): boolean {
     this.ensureOpen()
     return this.options.session.external(input)
+  }
+
+  announce(responseId: string, speech: string, deviceId?: string): boolean {
+    if (!this.enabled || this.closed || !this.options.session.available || this.options.session.hasQueuedWake) return false
+    this.pendingWake = deviceId ? { deviceId } : {}
+    return this.options.session.announce(responseId, speech)
   }
 
   wake(input: Pick<InputOrigin, "deviceId"> & { readonly notificationId?: string } = {}): Promise<WakeReceipt> {

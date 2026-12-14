@@ -8,7 +8,7 @@ test("presentation is removed while technical values, negations and code content
   expect(spoken).toContain("RTG: do not merge Unichain; DATA-3064 blocks it.")
   expect(spoken).toContain("foo_bar, Map<string, int> and x**2")
   expect(spoken).toContain("const x = 2 ** 3;")
-  expect(spoken).toContain("TON; draft !272")
+  expect(spoken).toContain("TON; draft number 272")
   expect(spoken).not.toMatch(/\*\*Solana|__Unichain__|```|https:\/\/|^\s*[>#|]/m)
   expect(spokenText("2 ** 3 and 2 **3, not 2 * 3.")).toBe("2 ** 3 and 2 **3, not 2 * 3.")
 })

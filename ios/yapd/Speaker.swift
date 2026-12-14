@@ -294,7 +294,10 @@ final class Speaker {
 
   private func enqueuePress(_ event: [String: Any]) {
     guard pendingPresses.count < 16 else { closeMicrophone(); tell(["type": "error", "message": "Too many pending capture presses"]); return }
-    pendingPresses.append(event)
+    var timed = event
+    timed["userTimeZone"] = TimeZone.current.identifier
+    timed["utcOffsetMinutes"] = TimeZone.current.secondsFromGMT() / 60
+    pendingPresses.append(timed)
     if connected { for event in pendingPresses { tell(event) }; pendingPresses.removeAll() }
   }
 
