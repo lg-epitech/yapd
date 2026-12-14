@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/lg-epitech/yapd/compare/v0.4.0...v0.5.0) (2026-12-14)
+
+
+### Features
+
+* **v2:** improve voice conversations and manage work through completion ([9e5de0a](https://github.com/lg-epitech/yapd/commit/9e5de0a7568636b696acf459065497e70b0ebbff))
+* **v2:** improve voice conversations and manage work through completion ([97d8404](https://github.com/lg-epitech/yapd/commit/97d8404860abe371e4e14b56129d9a001fd34b9b))
+
 ## [0.4.0](https://github.com/lg-epitech/yapd/compare/v0.3.0...v0.4.0) (2026-11-05)
 
 
